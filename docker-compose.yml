@@ -1,0 +1,108 @@
+services:
+  psql:
+    container_name: psql
+    image: postgres:16
+    environment:
+      POSTGRES_DB: "legaltech_test"
+      POSTGRES_USER: "postgres"
+      POSTGRES_PASSWORD: "root"
+    ports:
+      - "5432:5432"
+    volumes:
+      - ./psql:/var/lib/postgresql/data
+    networks:
+      - backend
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U postgres -d legaltech_test" ]
+      interval: 5s
+      retries: 5
+      timeout: 3s
+
+  prometheus:
+    image: prom/prometheus
+    volumes:
+      - "./prometheus.yml:/etc/prometheus/prometheus.yml"
+    ports:
+      - 9090:9090
+    networks:
+        - backend
+
+  localstack:
+    container_name: localstack
+    image: localstack/localstack:latest
+    ports:
+      - "4566:4566"
+    environment:
+      - SERVICES=sqs,s3
+      - DOCKER_HOST=unix:///var/run/docker.sock
+      - AWS_DEFAULT_REGION=us-east-1
+      - AWS_ACCESS_KEY_ID=test
+      - AWS_SECRET_ACCESS_KEY=test
+    volumes:
+      - "./init-localstack.sh:/etc/localstack/init/ready.d/init-localstack.sh"
+      - "${LOCALSTACK_VOLUME_DIR:-./volume}:/var/lib/localstack"
+      - "/var/run/docker.sock:/var/run/docker.sock"
+    networks:
+        - backend
+
+  create-sqs-queue:
+    image: amazon/aws-cli
+    environment:
+      - AWS_REGION=us-east-1
+    depends_on:
+      localstack:
+        condition: service_healthy
+    entrypoint: [ "sh", "-c", "sleep 10 && aws --endpoint-url=http://localstack:4566 sqs create-queue --queue-name test-queue --region us-east-1 && aws --endpoint-url=http://localstack:4566 sqs list-queues" ]
+    networks:
+      - backend
+
+  products-service:
+    build:
+      context: ./products-service
+    container_name: products-service
+    ports:
+      - "3000:3000"
+    depends_on:
+      psql:
+        condition: service_healthy
+    environment:
+      - NODE_ENV=production
+      - AWS_REGION=us-east-1
+      - AWS_ACCESS_KEY_ID=test
+      - AWS_SECRET_ACCESS_KEY=test
+      - AWS_SQS_ENDPOINT=http://localstack:4566
+      - SQS_QUEUE_URL=http://sqs.us-east-1.localhost.localstack.cloud:4566/000000000000/test-queue
+      - DB_HOST=psql
+      - DB_PORT=5432
+      - DB_USER=postgres
+      - DB_PASSWORD=root
+      - DB_NAME=legaltech_test
+    command: ["sh", "-c", "npm run start:dev"]
+    networks:
+      - backend
+
+  notifications-service:
+    build:
+      context: ./notifications-service
+    container_name: notifications-service
+    ports:
+      - "3001:3001"
+    depends_on:
+      - localstack
+      - create-sqs-queue
+    environment:
+      - NODE_ENV=production
+      - AWS_REGION=us-east-1
+      - AWS_ACCESS_KEY_ID=test
+      - AWS_SECRET_ACCESS_KEY=test
+      - AWS_SQS_ENDPOINT=http://localstack:4566
+      - SQS_QUEUE_URL=http://sqs.us-east-1.localhost.localstack.cloud:4566/000000000000/test-queue
+    networks:
+      - backend
+
+volumes:
+  psql_data:
+
+networks:
+  backend:
+
